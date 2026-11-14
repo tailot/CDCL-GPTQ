@@ -232,9 +232,11 @@ uploaded as the `test-log` artifact.
   measurement, fetch the model into `models/` first (`huggingface-cli download TinyLlama/TinyLlama_v1.1
   --local-dir models/TinyLlama-1.1B`, or `huggingface-cli download
   Efficient-Large-Model/gemma-2-2b-it --local-dir models/gemma-2-2b-it`); each report lists the other
-  inputs it used. Not measured: 7 B+ models, other families (Mistral/Qwen), downstream benchmarks
-  (lm-eval), and the sequential pipeline with quantized inputs. Do not use the synthetic `cdclq bench`
-  numbers as a prediction at high bit-widths, and do not read a proxy-loss gain as a perplexity gain:
+  inputs it used. Not measured: 7 B+ models — on this machine the binding cost there is disk, not
+  VRAM (fp32 Hessians are ~33 GB at hidden 4096 / MLP 14336 over 32 layers) — other families
+  (Mistral/Qwen), downstream benchmarks (lm-eval), and the sequential pipeline with quantized
+  inputs. Do not use the synthetic `cdclq bench` numbers as a prediction at high bit-widths, and
+  do not read a proxy-loss gain as a perplexity gain:
   the two are not proportional, and the reports show cases where one is large and the other is not.
 - `scripts/capture_hessians.py` **runs and works** on TinyLlama (88 Hessians + 66 q/k/v and gate/up
   aliases, `--skip lm_head` by default). It captures the FP-model Hessians (symmetric calibration) and
@@ -248,10 +250,10 @@ uploaded as the `test-log` artifact.
 - CPU only. The repair costs a multiple of GPTQ's quantization time — the reports put the two times
   side by side, run by run — and nothing at inference time. Peak memory per layer ≈ 24·d_in² bytes
   (d_in = 4096 → ~0.4 GB; 11008 → ~2.9 GB).
-- Hessians are large: `hess-128x2048.safetensors` = 3.7 GB for a 1.1 B model (and ~3.9 GB of fp32
-  accumulators during capture). `capture_hessians.py --max-hessian-mem 6` bounds that footprint, splits
-  the capture into as many forward passes as fit the budget and writes one file per pass; `--hessians`
-  then takes several files. `--only` still works for a manual split.
+- Hessians are large: `hess-128x2048.safetensors` = 3.90 GB for a 1.1 B model (the fp32 accumulators
+  during capture cost the same ~3.9 GB). `capture_hessians.py --max-hessian-mem 6` bounds that
+  footprint, splits the capture into as many forward passes as fit the budget and writes one file per
+  pass; `--hessians` then takes several files. `--only` still works for a manual split.
 - Module A (`lllayer`) is untouched by this project.
 
 ## Layout
