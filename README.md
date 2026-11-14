@@ -9,14 +9,13 @@ Both moves are *exact* with respect to the layer objective: every accepted updat
 `tr(E H Eᵀ)`, and the loss tracked during quantization is verified by tests against an independent
 direct evaluation. Nothing here is a heuristic retry/rollback scheme.
 
-**Measured on a real LLM (TinyLlama-1.1B, WikiText-2 test; identical bits, group size, column order
-and damping for both methods):** perplexity reduced by **−9.0% at 3 bits** and **−16.6% at 3 bits
-with `--mse-grid`** relative to GPTQ, at *identical* model size (3.19 effective bits/weight → 3.38×
-smaller checkpoint), for **~3–4× the wall-clock time** of GPTQ. At 2 bits the difference is
-qualitative rather than quantitative: plain GPTQ yields a dead model (ppl 29,000) while CDCL with
-`--group 64 --mse-grid` keeps it at 47 ppl. On synthetic layers the gain was −6% … −17%; see
-"Results on a real model" below and the "3-bit corner case" section for why the synthetic numbers
-must not be extrapolated to 4 bits.
+**The numbers are not in this README: they are the run reports under `runs/`.** There you find
+`runs/RESULTS-tinyllama.md` and `runs/RESULTS-gemma.md` — protocol, result tables, generated text and
+reproduction commands — and `runs/table.md`, the summary table built by `scripts/summarize.py`, with
+perplexity, top-1, effective bits and timings for GPTQ and CDCL measured on identical settings. What
+this document does guarantee is a property, not a number: at identical model size and identical GPTQ
+settings, CDCL ends with a **lower proxy loss than GPTQ** on the layers it refines, at the price of a
+multiple of GPTQ's one-off quantization time and of nothing at inference time.
 
 ## What was fixed relative to the specification
 
@@ -118,127 +117,41 @@ as `<tensor name without .weight>.H`, with shared inputs resolved through the `a
 
 Speed profiles: `--passes 2 --refine-frac 0.5` (fast), `--passes 4` (balanced), defaults (full).
 
-## Results on a real model (TinyLlama-1.1B)
+## Results: they live in `runs/`
 
-First measurement on a real LLM (machine: 24-core CPU; the RTX 5070 Ti is used only for Hessian
-capture and evaluation). Model `TinyLlama/TinyLlama_v1.1` (1.1 B parameters, fp16, 2200 MB),
-calibration on WikiText-2 **train** (128 × 2048 tokens), evaluation on WikiText-2 **test**
-(334,521 tokens in non-overlapping chunks of 1024) using the fake-quant weights from `out/dequant`.
-`--group 128 --damp 0.01`, act-order on; GPTQ and CDCL otherwise identical. Full protocol, generated
-text samples and reproduction commands: `runs/RESULTS-tinyllama.md`.
+This README describes the algorithm and the tool; the measurements are not duplicated here. **Under
+`runs/` you find the reports of the runs**, and that is where to read the numbers:
 
-The checkpoint itself is **not in this repository** — it is a 6.3 GB download (weights included) that
-CI never needs, since the test suite runs on tiny-random models. To reproduce these numbers, fetch it
-first: `huggingface-cli download TinyLlama/TinyLlama_v1.1 --local-dir models/TinyLlama-1.1B`.
+- `runs/RESULTS-tinyllama.md` — TinyLlama-1.1B: protocol (calibration and evaluation text, flags,
+  machine), the full result table, generated-text samples and the reproduction commands.
+- `runs/RESULTS-gemma.md` — Gemma-2-2b-it: the same protocol on a different architecture, with the
+  per-layer-type breakdown of where the proxy loss sits.
+- `runs/table.md` — the table `scripts/summarize.py` builds from every `report.json` and `*.eval.json`
+  it finds under `runs/`; after a new run, refresh it with `python scripts/summarize.py`. The committed
+  copy was generated while only the TinyLlama matrix was on disk, so it lists those runs: the Gemma
+  numbers are in `runs/RESULTS-gemma.md` until someone regenerates the table.
 
-| configuration | bits/weight | model (MB) | vs fp16 | time (s) | proxy-loss gain | perplexity | vs fp16 | top-1 % | vs GPTQ |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fp16 (reference) | 16 | 2200 | 1.00× | — | — | **8.72** | — | 54.18 | — |
-| 4 bit g128 GPTQ | 4.19 | 771 | 2.85× | 78 | — | 9.10 | +4.4% | 53.55 | — |
-| 4 bit g128 CDCL | 4.19 | 771 | 2.85× | 235 | −8.3% | **9.06** | +4.0% | 53.62 | −0.4% |
-| 3 bit g128 `--mse-grid` GPTQ | 3.19 | 650 | 3.38× | 109 | — | 12.88 | +47.8% | 49.08 | — |
-| 3 bit g128 `--mse-grid` CDCL | 3.19 | 650 | 3.38× | 260 | −8.2% | **10.75** | +23.3% | 50.84 | **−16.6%** |
-| 3 bit g128 GPTQ | 3.19 | 650 | 3.38× | 55 | — | 13.67 | +56.7% | 47.94 | — |
-| 3 bit g128 CDCL | 3.19 | 650 | 3.38× | 234 | −13.9% | **12.44** | +42.6% | 49.04 | **−9.0%** |
-| 2 bit g64 `--mse-grid` GPTQ | 2.38 | 552 | 3.99× | 92 | — | 197.9 | +2170% | 22.32 | — |
-| 2 bit g64 `--mse-grid` CDCL | 2.38 | 552 | 3.99× | 257 | −10.4% | **47.2** | +442% | 33.49 | **−76.1%** |
-| 2 bit g128 GPTQ | 2.19 | 529 | 4.16× | 69 | — | 2.9e+04 | — | 0.34 | — |
-| 2 bit g128 CDCL | 2.19 | 529 | 4.16× | 250 | −37.8% | 1671 | — | 7.66 | −94.2% |
+Next to each report, every run leaves its own artifacts. They are git-ignored (`/runs/*` except
+`runs/*.md`), so they exist only on the machine that ran them: `runs/<name>/report.json` with the
+per-layer GPTQ loss versus final loss, effective bits and timings; `runs/<name>/packed/` and
+`runs/<name>/dequant/`; `<name>.log` with the engine's per-layer progress; `<name>.eval.json` and
+`<name>.eval.log` with perplexity and top-1 from `scripts/eval_ppl.py`; the generated-text dumps from
+`scripts/gen_compare.py`. The checkpoints under `models/` are git-ignored as well, so reproducing a
+measurement starts with downloading the model into `models/`; the download commands are under
+[Known limitations](#known-limitations), and each report states the calibration size, flags and Hessian
+files its run used.
 
-`bits/weight` includes the per-row/per-group metadata (f16 scale + 8-bit zero point = 24 bits per
-(row, group)); at `--group 128` that is 3.00 code bits + 0.19 metadata bits. The **vs fp16** ratio is
-computed on the whole `packed` file, so it includes `embed_tokens`, `lm_head`, norms and biases left
-in fp16 (~131 M parameters ≈ 262 MB). On the quantized weights alone the ratio is 16/3.19 = **5.0×**.
+Two cautions that apply to all of those reports: the synthetic `cdclq bench` numbers are not a
+prediction of real-model behaviour, and a reduction of the proxy loss is not automatically a reduction
+of perplexity. On your own model the A/B is exact and costs one extra quantization run (`--method gptq`
+then `--method cdcl`, same flags): `report.json` puts `loss_gptq` next to `loss_final` for every layer,
+and that is the one comparison this project guarantees by construction.
 
-Does the model still work? Yes, down to 3 bits: top-1 accuracy 50.84% vs 54.18% fp16, and generated
-text is still coherent (sometimes *more* varied than fp16, because vanilla TinyLlama is extremely
-repetitive). The `packed → dequant` round-trip is bit-exact: 201 tensors, same dtypes and shapes,
-`max |dequant − roundtrip| = 0`.
+The synthetic self-benchmark needs no report to be read, because it takes seconds to re-measure:
 
-## The 3-bit question (read this before choosing a bit-width)
-
-**3 bits is where CDCL-GPTQ pays off; 4 bits is not, and 2 bits is a different problem.** Measured on
-TinyLlama-1.1B, at constant storage:
-
-| bit-width | GPTQ ppl | CDCL ppl | CDCL gain | verdict |
-|---|---:|---:|---:|---|
-| 4 bit g128 | 9.10 | 9.06 | **−0.4%** | not worth it: you pay 3× the time for a rounding error on ppl (fp16 is 8.72) |
-| 3 bit g128 | 13.67 | 12.44 | **−9.0%** | worth it |
-| 3 bit g128 `--mse-grid` | 12.88 | **10.75** | **−16.6%** | best configuration of the whole matrix |
-| 2 bit g64 `--mse-grid` | 197.9 | 47.2 | −76.1% | still not usable in practice, but qualitatively different |
-| 2 bit g128 | 29056 | 1671 | −94.2% | both methods fail; ignore this row |
-
-Why the gain is small at 4 bits and large at 3 bits:
-
-- **GPTQ is already near the error floor at 4 bits.** fp16 sits at 8.72 ppl, GPTQ at 9.10: only 4.4%
-  of headroom remains before the fp16 reference, so even an ideal repairer has almost nothing to win.
-  The proxy loss does drop (−8.3%), but that residual no longer dominates the perplexity — quantization
-  noise is not yet the bottleneck.
-- **At 3 bits quantization noise becomes the dominant error source**, which is exactly the regime the
-  repair targets: the proxy loss drops −13.9% and perplexity follows with −9.0%. The synthetic model
-  predicted −9.6% at 3 bits, so this is the one point where the synthetic benchmark was quantitatively
-  right.
-- **`--mse-grid` and the repair are complementary, not redundant.** With MSE-optimal clipping every
-  group starts from a better grid, and the code/scale alternation then exploits it further: GPTQ goes
-  13.67 → 12.88 (−5.8%) with the grid alone, CDCL goes 12.44 → 10.75 (−13.6%). Combined versus plain
-  GPTQ at default settings that is **13.67 → 10.75 = −21.4%** at identical size. In the synthetic
-  benchmark the two moves were worth only −1.9% and −0.6% individually, but −9.6% alternated; on the
-  real model the interaction is even stronger.
-- **The compression ratio itself is capped by non-linear weights, not by the bit-width.** At 3 bits the
-  checkpoint only reaches 3.38× because `embed_tokens` + `lm_head` (65.5 M parameters each) stay fp16.
-  Going from 4 to 3 bits buys you just 0.9× of overall ratio; changing `--group 128` → `--group 64
-  --mse-grid` buys ~600× in ppl at 2 bits, and `--mse-grid` alone buys −5.8% at 3 bits. **Grid and
-  group size dominate the repair in the low-bit regime; the repair dominates in the mid-bit regime.**
-
-Cost of the win: one-off quantization time, 234–260 s vs 55–109 s for 969 M quantized parameters on
-24 CPU cores. Nothing at inference time — the packed artifact is bit-identical in size to GPTQ's.
-
-Recommendation: use **3 bit + `--mse-grid`** (or `--group 64 --mse-grid` if you can afford the extra
-metadata bits); skip CDCL at 4 bit (`--method gptq`) unless the proxy loss itself is what you care
-about; treat 2 bit as research, not as a deployable configuration.
-
-## Results (synthetic layer)
-
-Synthetic layer 512×2048, 16384 calibration tokens, 4096 **held-out** tokens, 1 core, `--group 128`.
-Correlated activations with channel outliers and "massive" tokens. Error = `‖Wx − Ŵx‖² / ‖Wx‖²` on
-unseen tokens. All methods share the weights, Hessian, grid, ordering and damping.
-
-| 3 bit (3.19 bits/weight) | held-out error | vs GPTQ | time |
-|---|---:|---:|---:|
-| RTN | 5.74e-2 | +826% | 0.01 s |
-| **GPTQ** | 6.19e-3 | — | 0.46 s |
-| scale refit only | 6.08e-3 | −1.9% | 0.83 s |
-| coordinate descent only | 6.15e-3 | −0.6% | 0.87 s |
-| CDCL fast (50% sub-blocks, 2 passes) | 5.99e-3 | −3.3% | 0.85 s |
-| CDCL balanced (4 passes) | 5.72e-3 | −7.6% | 1.30 s |
-| **CDCL default** (up to 10 passes) | **5.60e-3** | **−9.6%** | 2.36 s |
-
-The two moves are worth little on their own; **alternated** they deliver most of the gain — it is the
-codes ↔ scales interplay that matters. Coordinate descent alone is not enough, contrary to what the
-specification implied.
-
-| Configuration (held-out, vs GPTQ with identical settings) | GPTQ | CDCL default | change |
-|---|---:|---:|---:|
-| 4 bit, g128 | 1.378e-3 | 1.284e-3 | **−6.9%** |
-| 3 bit, g128 | 6.195e-3 | 5.602e-3 | **−9.6%** |
-| 3 bit, g128, `--mse-grid` (also for GPTQ) | 4.857e-3 | 4.264e-3 | **−12.2%** |
-| 2 bit, g64 | 2.380e-2 | 1.968e-2 | **−17.3%** |
-
-Do not use these to predict real-model behaviour at high bit-widths: the synthetic −6.9% at 4 bits
-became −0.4% of perplexity on TinyLlama, because a single synthetic layer has no fp16 floor to hit and
-its Hessian is far less ill-conditioned than a trained transformer's.
-
-Other experiments (same layer, 3 bit):
-
-- **5% skeleton at 8 bit (3.5 bits/weight):** GPTQ+skeleton 5.23e-4, CDCL+skeleton 4.33e-4 (−17.2%).
-  The huge drop versus "no skeleton" is an artefact of the synthetic outliers and does not transfer to
-  real models.
-- **Quantized inputs (relative noise 0.08):** symmetric GPTQ 1.330e-2 → GPTQ with asymmetric target
-  1.269e-2 (−4.6%) → CDCL with asymmetric target 1.206e-2 (**−9.3%**).
-- **Layer 512×4096** (6144 tokens, only 1.5× the dimension: calibration overfits, held-out error ≈2×
-  calibration error): CDCL default −6.2% in 10.5 s against 3.1 s for GPTQ.
-
-Reproduction: `cdclq bench --rows 512 --cols 2048 --tokens 16384 --test-tokens 4096 [--bits 4] [--group 64] [--mse-grid] [--skeleton-pct 5] [--asym-noise 0.08]`.
+```
+cdclq bench --rows 512 --cols 2048 --tokens 16384 --test-tokens 4096 [--bits 4] [--group 64] [--mse-grid] [--skeleton-pct 5] [--asym-noise 0.08]
+```
 
 ## Checks performed
 
@@ -270,13 +183,13 @@ any group size) and the packed-file round-trip on real safetensors files.
 
 The Hessians are **synthetic** (`scripts/gen_toy_hessians.py`: low-rank `AᵀA` plus a ridge, log-normal
 channel scaling) and the weights are randomly initialized, so these tests say nothing about accuracy —
-quality numbers live in `runs/`, measured on TinyLlama-1.1B with real WikiText-2 Hessians. What they do
-pin down is the machinery:
+quality numbers live in the run reports under `runs/`, measured with real WikiText-2 Hessians. What
+they do pin down is the machinery:
 
 * per-layer proxy loss re-evaluated from the packed file (`tr(E H Eᵀ)` rebuilt from `.qweight`,
   `.scales`, `.qzeros` and `.perm`) agrees with the reported loss to 5e-3 relative;
 * a CDCL run with `--refine-frac 0` is **bit-identical** to a GPTQ run (same permutation, same grid, same
-  codes, same loss) — this is what makes every gain percentage in the tables above a like-for-like
+  codes, same loss) — this is what makes every gain percentage in the run reports a like-for-like
   comparison instead of a difference between two algorithms; enabling the repair then lowers the loss on
   13/14, 14/14 and 14/14 layers without ever moving phase 1;
 * act-order + skeleton: the permutation is a bijection, it reproduces the documented selection rule
@@ -314,12 +227,15 @@ uploaded as the `test-log` artifact.
 
 ## Known limitations
 
-- **One real model measured** (TinyLlama-1.1B, 1.1 B); the procedure is in `runs/RESULTS-tinyllama.md`.
-  The checkpoint is not in this repository — fetch it with `huggingface-cli download
-  TinyLlama/TinyLlama_v1.1 --local-dir models/TinyLlama-1.1B` to rerun those measurements.
-  Not measured: 7 B+ models, other families (Mistral/Qwen), downstream benchmarks (lm-eval), and the
-  sequential pipeline with quantized inputs. On TinyLlama the gains are real (−9% … −17% at 3 bits) but
-  **negligible at 4 bits**; do not use the synthetic numbers as a prediction at high bit-widths.
+- **The measurements are the run reports in `runs/`** (`RESULTS-tinyllama.md`, `RESULTS-gemma.md`),
+  and this README does not restate their numbers. The checkpoints are not in this repository: to rerun a
+  measurement, fetch the model into `models/` first (`huggingface-cli download TinyLlama/TinyLlama_v1.1
+  --local-dir models/TinyLlama-1.1B`, or `huggingface-cli download
+  Efficient-Large-Model/gemma-2-2b-it --local-dir models/gemma-2-2b-it`); each report lists the other
+  inputs it used. Not measured: 7 B+ models, other families (Mistral/Qwen), downstream benchmarks
+  (lm-eval), and the sequential pipeline with quantized inputs. Do not use the synthetic `cdclq bench`
+  numbers as a prediction at high bit-widths, and do not read a proxy-loss gain as a perplexity gain:
+  the two are not proportional, and the reports show cases where one is large and the other is not.
 - `scripts/capture_hessians.py` **runs and works** on TinyLlama (88 Hessians + 66 q/k/v and gate/up
   aliases, `--skip lm_head` by default). It captures the FP-model Hessians (symmetric calibration) and
   does not produce `M`. It needs an environment with `huggingface-hub < 1.0` (transformers 4.52 does not
@@ -329,8 +245,9 @@ uploaded as the `test-log` artifact.
 - The `packed` format stores an act-order permutation and 8-bit zero points (24 metadata bits per row
   and group): **there are no inference kernels**. To evaluate or serve the model today you need
   `out/dequant` (fake-quant weights).
-- CPU only. Measured on a real model: **3–4× GPTQ** at defaults (234–260 s vs 55–109 s for 969 M
-  weights, 24 cores). Peak memory per layer ≈ 24·d_in² bytes (d_in = 4096 → ~0.4 GB; 11008 → ~2.9 GB).
+- CPU only. The repair costs a multiple of GPTQ's quantization time — the reports put the two times
+  side by side, run by run — and nothing at inference time. Peak memory per layer ≈ 24·d_in² bytes
+  (d_in = 4096 → ~0.4 GB; 11008 → ~2.9 GB).
 - Hessians are large: `hess-128x2048.safetensors` = 3.7 GB for a 1.1 B model (and ~3.9 GB of fp32
   accumulators during capture). `capture_hessians.py --max-hessian-mem 6` bounds that footprint, splits
   the capture into as many forward passes as fit the budget and writes one file per pass; `--hessians`
@@ -349,6 +266,9 @@ src/bench.rs     synthetic benchmark
 tests/           toy_models.rs (end-to-end) + fixtures/<model>/hess.safetensors (synthetic Hessians)
 scripts/         capture_hessians.py, ref_gptq_check.py, eval_ppl.py, gen_compare.py, summarize.py,
                  gen_toy_hessians.py, make_fixtures.py, run_matrix.ps1
-runs/            RESULTS-tinyllama.md = protocol, full table, generated text, reproduction commands
-                 (models/ holds the local checkpoints and is git-ignored)
+runs/            run reports (markdown, committed): RESULTS-tinyllama.md, RESULTS-gemma.md = protocol,
+                 full tables, generated text, reproduction commands; table.md = the table that
+                 scripts/summarize.py rebuilds from whatever runs are on disk. Per-run directories with
+                 report.json / packed / dequant / *.eval.json / *.log are git-ignored, like models/ and
+                 data/
 ```
