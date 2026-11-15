@@ -48,7 +48,7 @@ Yes at 3 bit, but with a qualitative drop that is more visible than on TinyLlama
 | "def fibonacci(n):\n    if n <= 1:" | stops at the first line | same |
 
 That is: the average (ppl +11.5%) does not tell everything. The 3-bit model still answers a knowledge question well, but it tends to **anticipate the end of the sentence** (premature EOS) exactly where fp16 kept going. This is how a 2.6 B model with an unquantized embedding pays for 3 bit: top-1 loses only 1.5 points, but the generated length collapses.
-
+:)
 Integrity check of the compact format: `cdclq dequant` on `runs/gemma-b3mse-cdcl-fp16/packed/model.safetensors` returns **the same 288 tensors, same dtypes and shapes, maximum difference 0.0** compared with `runs/gemma-b3mse-cdcl-fp16/dequant/model.safetensors`. So the `packed` file loses nothing relative to the fake-quant model evaluated above (and the ppl/top-1 numbers of `gemma-b3mse-gptq` and `gemma-b4mse-cdcl`, whose dequant files had been deleted for space, were recomputed by rebuilding the weights in memory from the `packed` file).
 
 ## What is still not right (from the Gemma run)
